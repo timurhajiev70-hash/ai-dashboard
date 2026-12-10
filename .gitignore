@@ -4,3 +4,9 @@ data/.env
 data/.sessions.json
 data/server.log
 data/server.pid
+
+# Research: personal medical context and re-downloadable data stay local
+research/braf/build_report.py
+research/braf/report.html
+research/braf/output/
+research/braf/data/

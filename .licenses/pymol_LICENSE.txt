@@ -1,0 +1,1 @@
+Notified user to check PyMOL open-source license at https://www.pymol.org/ on 2026-12-10T20:24:58Z
