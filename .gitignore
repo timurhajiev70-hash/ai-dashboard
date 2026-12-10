@@ -10,3 +10,6 @@ research/braf/build_report.py
 research/braf/report.html
 research/braf/output/
 research/braf/data/
+research/braf/build_summary.py
+research/braf/summary.html
+research/braf/*.pdf
