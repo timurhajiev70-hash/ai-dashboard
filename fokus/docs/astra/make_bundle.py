@@ -3,15 +3,19 @@
 """Собирает код Fokus в два markdown-файла для передачи внешнему аудитору (GPT Astra)
 и архив fokus-for-astra.zip. Запуск: python3 docs/astra/make_bundle.py [папка_назначения]"""
 import os
+import subprocess
 import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CODE = ['AGENTS.md', 'README.md', 'engine.py', 'db.py', 'server.py', 'calendar_ics.py', 'static/index.html', 'i18n.py',
-        'mcp_server.py', 'Fokus.command', 'Fokus.app/Contents/MacOS/Fokus', 'tools/make_icon.py']
+        'mcp_server.py', 'Fokus.command', 'Fokus.app/Contents/MacOS/Fokus', 'tools/make_icon.py',
+        'android/app/build.gradle', 'android/app/src/main/AndroidManifest.xml',
+        'android/app/src/main/python/android_main.py', 'android/app/src/main/java/de/fokus/app/MainActivity.java']
 TESTS = ['tests/test_reference.py', 'tests/test_engine.py', 'tests/test_db.py', 'tests/test_api.py',
          'tests/test_v2_db.py', 'tests/test_v2_api.py', 'tests/test_calendar.py',
-         'tests/test_i18n.py', 'tests/test_launcher.py', 'tests/test_app_bundle.py', 'tests/test_mcp.py']
+         'tests/test_i18n.py', 'tests/test_launcher.py', 'tests/test_app_bundle.py', 'tests/test_mcp.py',
+         'tests/test_audit_fixes.py', 'tests/test_audit_v21.py']
 LANG = {'.py': 'python', '.md': 'markdown', '.html': 'html', '.command': 'bash', '': 'bash'}
 
 
@@ -30,15 +34,18 @@ def main():
     os.makedirs(dest, exist_ok=True)
     code_md = os.path.join(dest, 'fokus-code.md')
     tests_md = os.path.join(dest, 'fokus-tests.md')
-    bundle(CODE, 'Fokus v1 — исходный код и спецификация', code_md)
-    bundle(TESTS, 'Fokus v1 — тесты (написаны по спецификации, не видя код)', tests_md)
+    bundle(CODE, 'Fokus v2.2 — исходный код и спецификация', code_md)
+    bundle(TESTS, 'Fokus v2.2 — тесты', tests_md)
     zip_path = os.path.join(dest, 'fokus-for-astra.zip')
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.write(os.path.join(ROOT, 'docs', 'astra', 'PROMPT-ASTRA.md'), 'PROMPT-ASTRA.md')
         z.write(code_md, 'fokus-code.md')
         z.write(tests_md, 'fokus-tests.md')
-        for rel in CODE + TESTS:
-            z.write(os.path.join(ROOT, rel), 'fokus/' + rel)
+        # папка целиком, ровно как в git: иначе часть тестов (иконка, Fokus.app) у проверяющего упадёт
+        names = subprocess.check_output(['git', 'ls-files', '-z', '.'], cwd=ROOT).decode('utf-8').split('\0')
+        for rel in names:
+            if rel and not rel.startswith('docs/astra/'):
+                z.write(os.path.join(ROOT, rel), 'fokus/' + rel)
     for p in (code_md, tests_md, zip_path):
         print('%s  %d KB' % (p, os.path.getsize(p) // 1024))
 
