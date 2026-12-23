@@ -10,8 +10,11 @@
 """
 import calendar as _cal
 import http.client
+import ipaddress
 import re
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, List, Optional, Tuple, Union
@@ -77,12 +80,35 @@ _ZONE_CACHE = {}  # type: Dict[str, object]
 
 # ---------------------------------------------------------------- загрузка
 
+# is_global не годится: VPN с «fake IP» (198.18.0.0/15) выдаёт такие адреса и для calendar.google.com
+_PRIVATE_NETS = [ipaddress.ip_network(n) for n in (
+    '0.0.0.0/8', '10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16',
+    '::/128', '::1/128', 'fc00::/7', 'fe80::/10')]
+
+
+def _check_public_host(url):
+    # type: (str) -> None
+    """Адрес календаря не должен вести внутрь сети (127.0.0.1, 192.168.…, .local): URLError('private address').
+    Если имя не разрешается — не наше дело, об этом скажет само соединение."""
+    host = urllib.parse.urlsplit(url).hostname or ''
+    try:
+        infos = socket.getaddrinfo(host, 443, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return
+    for info in infos:
+        addr = ipaddress.ip_address(info[4][0].split('%')[0])
+        addr = getattr(addr, 'ipv4_mapped', None) or addr
+        if any(addr in net for net in _PRIVATE_NETS if net.version == addr.version):
+            raise urllib.error.URLError('private address')
+
+
 class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    """Редирект на не-https адрес запрещён: секретный адрес не должен уйти открытым текстом."""
+    """Редирект на не-https или внутренний адрес запрещён."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not str(newurl).lower().startswith('https://'):
             raise urllib.error.URLError('redirect to non-https address')
+        _check_public_host(str(newurl))
         return urllib.request.HTTPRedirectHandler.redirect_request(
             self, req, fp, code, msg, headers, newurl)
 
@@ -96,6 +122,7 @@ def fetch_ics(url, timeout=10.0, max_bytes=5000000):
     Размер больше max_bytes → ValueError('too_large'). Сетевые ошибки — OSError/urllib.error."""
     if not isinstance(url, str) or not url.strip().lower().startswith('https://'):
         raise ValueError('url')
+    _check_public_host(url.strip())
     req = urllib.request.Request(url.strip(), headers={
         'User-Agent': USER_AGENT,
         'Accept': 'text/calendar, text/plain;q=0.8, */*;q=0.5',

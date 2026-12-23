@@ -78,6 +78,7 @@ JSON_HEADERS = [
     ('X-Content-Type-Options', 'nosniff'),
 ]
 HTML_HEADERS = [
+    ('X-Frame-Options', 'DENY'),  # чужая страница не должна показать Fokus во фрейме и подсунуть клик
     ('Content-Type', 'text/html; charset=utf-8'),
     ('Cache-Control', 'no-store'),
     ('X-Content-Type-Options', 'nosniff'),
@@ -102,6 +103,7 @@ ROUTES = [
     ('POST', r'^/api/tasks/(?P<id>\d+)/restore$', 'task_restore'),
     ('GET', r'^/api/today$', 'today_get'),
     ('POST', r'^/api/today$', 'today_add'),
+    ('PUT', r'^/api/today/order$', 'today_order'),
     ('DELETE', r'^/api/today/(?P<id>\d+)$', 'today_remove'),
     ('GET', r'^/api/board$', 'board'),
     ('GET', r'^/api/review$', 'review'),
@@ -378,6 +380,7 @@ class App(object):
         self.shutdown_hook = None      # type: Any  # альтернатива server.shutdown() (тесты)
         self._cal_thread = None        # type: Optional[threading.Thread]  # не больше одного фонового обновления
         self._cal_last_attempt = 0.0   # monotonic: когда последний раз начинали обновление календаря
+        self._backup_day = date.today()  # при запуске копию делает main(); дальше — раз в день
 
     # ------------------------------------------------------------------ вход/выход
 
@@ -514,8 +517,29 @@ class App(object):
             except ValueError:
                 last_day = None
         if last_day is None or last_day < day:
+            self._daily_backup()
             return self.run_rollover(day)
         return None
+
+    def _daily_backup(self) -> None:
+        """Сервер живёт неделями (Fokus.app), поэтому копия нужна каждый новый день, а не только при запуске."""
+        real_day = date.today()
+        if not self.db_path or real_day == self._backup_day:
+            return
+        self._backup_day = real_day
+        try:
+            db.backup(self.db_path, os.path.join(os.path.dirname(self.db_path), 'backups'), keep=10)
+        except Exception as e:  # noqa: BLE001 — копия не должна мешать работе
+            sys.stderr.write('ВНИМАНИЕ: ежедневный бэкап не удался: %s\n' % e)
+
+    def _rescore_now(self, day: date) -> None:
+        """Пересчитать баллы и группы сразу (сменились веса/пороги, задача возвращена спустя время).
+        Задачи, уже выбранные на день, группу не меняют — иначе в «Сегодня» оказалась бы не-🔴."""
+        tasks = db.list_tasks(self.conn, status='open')
+        plan = engine.plan_rollover(tasks, day, self._settings())
+        chosen = set(t['id'] for t in tasks if t.get('is_today'))
+        regroup = dict((k, v) for k, v in plan['regroup'].items() if k not in chosen)
+        db.apply_rollover(self.conn, {'regroup': regroup, 'rescore': plan['rescore']}, day, _now_for(day))
 
     # ------------------------------------------------------------------ вспомогательные
 
@@ -627,6 +651,8 @@ class App(object):
         if result.get('calendar_urls') != before.get('calendar_urls') or result.get('timezone') != before.get('timezone'):
             db.calendar_cache_set(self.conn, None)  # события старых адресов/зоны не показывать; следующий запрос обновит
             self._cal_last_attempt = 0.0
+        if result.get('weights') != before.get('weights') or result.get('thresholds') != before.get('thresholds'):
+            self._rescore_now(req.day)
         return self._public_settings(result)
 
     def h_tasks_list(self, req: Request, m: Any) -> Dict[str, Any]:
@@ -697,16 +723,16 @@ class App(object):
         title = _clean_title(body['title']) if body.get('title') is not None else None
         note = _clean_note(body['note']) if body.get('note') is not None else None
         now = _now_for(req.day)
-        if title is not None or note is not None:
-            task = db.edit_task(self.conn, task_id, title=title, note=note, now=now)
-        if body.get('project') is not None:  # v2: смена проекта → журнал project_change
-            raw = body.get('project')
+        raw = body.get('project')
+        if raw is not None:  # v2: смена проекта → журнал project_change; ошибка здесь не должна оставить полправки
             if not isinstance(raw, str) or not db.PROJECT_ID_RE.match(raw.strip()):
                 raise _validation('project', 'ожидается slug проекта')
             try:
                 task = db.set_project(self.conn, task_id, raw.strip(), now)
             except ValueError:
                 raise _validation('project', 'проект не найден или в архиве')
+        if title is not None or note is not None:
+            task = db.edit_task(self.conn, task_id, title=title, note=note, now=now)
         return {'task': self._task(task, req.day)}
 
     def h_task_delete(self, req: Request, m: Any) -> Dict[str, Any]:
@@ -749,14 +775,18 @@ class App(object):
         task_id = int(m.group('id'))
         task = self._live_task_or_404(task_id)
         if task.get('status') != 'open':
-            task = db.reopen_task(self.conn, task_id, _now_for(req.day))
+            db.reopen_task(self.conn, task_id, _now_for(req.day))
+            self._rescore_now(req.day)  # пока задача была сделана, её балл не пересчитывался
+            task = self._task_or_404(task_id)
         return {'task': self._task(task, req.day)}
 
     def h_task_restore(self, req: Request, m: Any) -> Dict[str, Any]:
         """«Отменить» удаление: удалённая задача снова открыта (единственная операция над удалённой)."""
         task_id = int(m.group('id'))
         self._task_or_404(task_id)
-        task = db.restore_task(self.conn, task_id, _now_for(req.day))
+        db.restore_task(self.conn, task_id, _now_for(req.day), today=req.day, limit=self._limit(self._settings()))
+        self._rescore_now(req.day)
+        task = self._task_or_404(task_id)
         return {'task': self._task(task, req.day)}
 
     def h_today_get(self, req: Request, m: Any) -> Dict[str, Any]:
@@ -809,6 +839,13 @@ class App(object):
                                limit=limit, tasks=self._tasks(tasks, day))
             db.add_today(self.conn, task_id, day, _now_for(day))
         return self._today_payload(day, settings)
+
+    def h_today_order(self, req: Request, m: Any) -> Dict[str, Any]:
+        try:
+            db.set_today_order(self.conn, req.day, req.json_object().get('ids'))
+        except ValueError as e:
+            raise _validation(str(e))
+        return self._today_payload(req.day, self._settings())
 
     def h_today_remove(self, req: Request, m: Any) -> Dict[str, Any]:
         task_id = int(m.group('id'))
@@ -984,7 +1021,7 @@ class App(object):
             status['fetched_at'] = cache.get('fetched_at')
             status['error'] = self._calendar_error_text(cache, len(urls))
         if self._calendar_stale(settings, cache):
-            self._start_calendar_refresh(urls, settings, start)
+            self._start_calendar_refresh(urls, settings, self.today_fn())  # окно кэша — вокруг сегодня, а не start
         status['refreshing'] = self._cal_thread is not None and self._cal_thread.is_alive()
         if cache is None:
             return {'events': [], 'status': status}
@@ -1247,7 +1284,8 @@ def make_handler(app: App):
                 except Exception:  # noqa: BLE001
                     pass
             finally:
-                app.log(method, self.path, status, time.monotonic() - started)
+                if status != 200 or self.path != '/api/health':  # опрос раз в минуту не должен раздувать server.log
+                    app.log(method, self.path, status, time.monotonic() - started)
 
     return Handler
 

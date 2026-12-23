@@ -134,6 +134,11 @@ html.large .nav-item { padding: 9px 10px; }
 .day-head h3 { font-size: 15px; } .day-head .today { color: var(--accent); font-size: 12px; font-weight: 700; text-transform: uppercase; }
 
 /* --- композер ----------------------------------------------------- */
+.task[draggable=true] { cursor: grab; }
+.task.drop { box-shadow: inset 0 2px 0 var(--link); }
+.tag-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 2px; }
+.tag-list button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+.tag-list button.on { background: var(--hover); border-color: var(--link); }
 .composer { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 14px; background: var(--card); }
 .composer input.ttl { width: 100%; background: transparent; border: 0; padding: 4px 2px; font-size: 16px; font-weight: 600; } .composer input.ttl:focus { outline: none; }
 .composer textarea { width: 100%; background: transparent; border: 0; padding: 2px; resize: vertical; min-height: 28px; font-size: 14px; } .composer textarea:focus { outline: none; }
@@ -289,7 +294,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
   let toastTimer = null;
   function toast(msg, kind, action) {
     const old = $('.toast'); if (old) old.remove();
-    const node = el('div', { class: 'toast ' + (kind || '') }, el('span', { text: msg }), action ? el('button', { text: action.label, onclick: () => { node.remove(); action.fn(); } }) : null);
+    const node = el('div', { role: 'status', class: 'toast ' + (kind || '') }, el('span', { text: msg }), action ? el('button', { text: action.label, onclick: () => { node.remove(); action.fn(); } }) : null);
     document.body.appendChild(node); clearTimeout(toastTimer); toastTimer = setTimeout(() => node.remove(), action ? 6000 : 3200);
   }
   function showError(err) {
@@ -457,6 +462,9 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       if (inbox) a.push({ i: '✓', l: t('inbox_evaluate'), fn: () => startWizard({ mode: 'reeval', task: task }) });
       if (task.group === 'now' && !isTodayNow(task)) a.push({ i: '☆', l: t('btn_to_today'), fn: () => addToToday(task) });
       if (isTodayNow(task)) a.push({ i: '★', l: t('btn_remove_today'), fn: () => removeFromToday(task) });
+      const day = dayRows().filter((r) => r._task.status === 'open').map((r) => r._task.id), pos = day.indexOf(task.id);
+      if (pos > 0) a.push({ i: '↑', l: t('btn_up'), fn: () => shiftDay(task, -1) });
+      if (pos >= 0 && pos < day.length - 1) a.push({ i: '↓', l: t('btn_down'), fn: () => shiftDay(task, 1) });
       a.push({ i: '✎', l: t('btn_edit'), fn: () => openDetail(task.id) });
       if (!inbox) a.push({ i: '⇄', l: t('btn_move'), fn: () => moveTask(task) });
       a.push({ i: '📁', l: t('btn_project'), fn: () => moveProject(task) });
@@ -465,6 +473,33 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     a.push(null);
     a.push({ i: '🗑', l: t('btn_delete'), fn: () => deleteTask(task), danger: true });
     return a;
+  }
+  // порядок задач дня: перетаскивание, меню «Выше/Ниже», Alt+↑/↓
+  function dayRows() { return Array.from(document.querySelectorAll('#main .list.numbered .task')); }
+  function saveDayOrder(ids) {
+    return guarded(async () => { try { await api('PUT', '/api/today/order', { ids: ids }); await render(); } catch (e) { showError(e); } }, 'order');
+  }
+  function shiftDay(task, step) {
+    const ids = dayRows().map((r) => r._task.id); const i = ids.indexOf(task.id), j = i + step;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    ids.splice(i, 1); ids.splice(j, 0, task.id); return saveDayOrder(ids);
+  }
+  function makeSortable(list) {
+    let dragged = null;
+    const clean = () => list.querySelectorAll('.drop').forEach((n) => n.classList.remove('drop'));
+    list.querySelectorAll('.task').forEach((row) => {
+      if (row._task.status !== 'open') return;
+      row.draggable = true;
+      row.addEventListener('dragstart', (ev) => { dragged = row; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(row._task.id)); });
+      row.addEventListener('dragover', (ev) => { if (!dragged) return; ev.preventDefault(); clean(); if (row !== dragged) row.classList.add('drop'); });
+      row.addEventListener('dragend', () => { dragged = null; clean(); });
+      row.addEventListener('drop', (ev) => {
+        if (!dragged) return; ev.preventDefault();
+        const ids = dayRows().map((r) => r._task.id); const from = ids.indexOf(dragged._task.id), to = ids.indexOf(row._task.id);
+        if (from === to) return;
+        ids.splice(from, 1); ids.splice(to, 0, dragged._task.id); saveDayOrder(ids);
+      });
+    });
   }
   function openMenu(task, anchor) {
     closeMenu();
@@ -541,7 +576,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     if (old) old.remove();
     if (!c) return;
     const title = el('input', { class: 'ttl', type: 'text', maxlength: '200', placeholder: t('composer_placeholder'), value: c.title });
-    const note = el('textarea', { rows: '1', placeholder: t('composer_note') }); note.value = c.note;
+    const note = el('textarea', { rows: '1', maxlength: '2000', placeholder: t('composer_note') }); note.value = c.note;
     const sel = el('select', { onchange: (ev) => { c.project = ev.target.value; } }, state.projects.map((p) => el('option', { value: p.id, selected: p.id === c.project }, p.name)));
     const submit = (mode) => {
       c.title = title.value.trim(); c.note = note.value.trim();
@@ -552,9 +587,37 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       });
       startWizard({ mode: 'new', title: c.title, note: c.note, project: c.project });
     };
+    // «#» — подсказки проектов: выбор убирает тег из названия и ставит проект
+    const tags = el('div', { class: 'tag-list hidden' }); let hits = [], hi = 0;
+    const tagAt = () => /(^|\s)#([^\s#]*)$/.exec(title.value.slice(0, title.selectionStart));
+    const pickTag = (p) => {
+      const m = tagAt(); if (!m) return;
+      const end = title.selectionStart, start = end - m[2].length - 1;
+      const before = title.value.slice(0, start); title.value = before + title.value.slice(end).replace(/^\s+/, '');
+      c.project = p.id; sel.value = p.id; hits = []; tags.classList.add('hidden');
+      title.focus(); title.setSelectionRange(before.length, before.length);
+    };
+    const drawTags = () => {
+      clear(tags); tags.classList.toggle('hidden', !hits.length);
+      hits.forEach((p, i) => tags.appendChild(el('button', { type: 'button', class: i === hi ? 'on' : '', onmousedown: (ev) => { ev.preventDefault(); pickTag(p); } }, dot(p.color), p.name)));
+    };
+    title.addEventListener('input', () => {
+      const m = tagAt(); const q = m ? m[2].toLowerCase() : ''; hi = 0;
+      hits = m ? state.projects.filter((p) => p.name.toLowerCase().startsWith(q) || p.id.startsWith(q)).slice(0, 8) : [];
+      drawTags();
+    });
+    title.addEventListener('keydown', (ev) => {
+      if (!hits.length) return;
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[ev.key];
+      if (step) { hi = (hi + step + hits.length) % hits.length; drawTags(); }
+      else if ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab') pickTag(hits[hi]);
+      else if (ev.key === 'Escape') { hits = []; drawTags(); }
+      else return;
+      ev.preventDefault(); ev.stopImmediatePropagation();
+    });
     title.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); submit(ev.shiftKey ? 'inbox' : 'evaluate'); } if (ev.key === 'Escape') closeComposer(); });
     note.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.altKey) { ev.preventDefault(); submit(ev.shiftKey ? 'inbox' : 'evaluate'); } if (ev.key === 'Escape') closeComposer(); });
-    const box = el('div', { class: 'composer', id: 'composer' }, title, note,
+    const box = el('div', { class: 'composer', id: 'composer' }, title, tags, note,
       el('div', { class: 'bar' }, sel, el('span', { class: 'hint grow', text: t('composer_hint') }),
         el('button', { class: 'btn ghost small', text: t('btn_cancel'), onclick: closeComposer }),
         el('button', { class: 'btn small', text: t('composer_inbox'), onclick: () => submit('inbox') }),
@@ -653,7 +716,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
           const r = await api('POST', '/api/tasks/' + w.task.id + '/evaluate', { answers: answers });
           toast(t('summary_reeval_saved', { group: groupName(r.task.group), score: fmtScore(r.task.score) }), 'ok');
           w.modal.close(); await afterChange();
-          if (r.task.group === 'now' && state.today.n < state.today.limit) {
+          if (r.task.group === 'now' && !isTodayNow(r.task) && state.today.n < state.today.limit) {
             modal(t('summary_saved_today_offer'), el('p', { text: r.task.title }), [{ label: t('btn_cancel') }, { label: t('btn_to_today'), cls: 'primary', onclick: () => addToToday(r.task) }]);
           }
           return;
@@ -682,7 +745,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     const title = el('input', { class: 'ttl', type: 'text', maxlength: '200', value: task.title });
     const saveTitle = () => guarded(async () => { const v = title.value.trim(); if (!v || v === task.title) { title.value = task.title; return; } try { await api('PATCH', '/api/tasks/' + id, { title: v }); task.title = v; toast(t('saved'), 'ok'); await refreshSidebar(); await render(); } catch (e) { showError(e); } });
     title.addEventListener('blur', saveTitle); title.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') title.blur(); });
-    const note = el('textarea', { class: 'note', placeholder: t('detail_note_placeholder') }); note.value = task.note || '';
+    const note = el('textarea', { class: 'note', maxlength: '2000', placeholder: t('detail_note_placeholder') }); note.value = task.note || '';
     note.addEventListener('blur', () => guarded(async () => { const v = note.value.trim(); if (v === (task.note || '')) return; try { await api('PATCH', '/api/tasks/' + id, { note: v }); task.note = v; toast(t('saved'), 'ok'); await render(); } catch (e) { showError(e); } }));
     inner.appendChild(el('div', { class: 'top' }, el('button', { class: 'check', style: { '--c': GROUP_COLOR[task.group] || 'var(--muted)', position: 'static' }, text: '✓', onclick: (ev) => markDone(task, ev.currentTarget) }), el('div', { class: 'grow' }), el('button', { class: 'ib', text: '✕', title: t('btn_close'), onclick: closeDetail })));
     inner.appendChild(title); inner.appendChild(note);
@@ -728,7 +791,12 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
   function listOf(tasks, opts) { const l = el('div', { class: 'list' + (opts && opts.numbered ? ' numbered' : '') }); tasks.forEach((tk, i) => l.appendChild(taskRow(tk, Object.assign({}, opts, { number: opts && opts.numbered ? i + 1 : null })))); return l; }
 
   async function render() {
-    const main = $('#main'); const r = state.route; clear(main); main.appendChild(skeleton(3));
+    const main = $('#main'); const r = state.route;
+    // перерисовка не должна сбрасывать место в списке: запомнить задачу под фокусом (и её номер)
+    const had = document.activeElement && document.activeElement.closest ? document.activeElement.closest('#main .task') : null;
+    const at = had ? Array.from(document.querySelectorAll('#main .task')).indexOf(had) : -1;
+    const seq = state.renderSeq = (state.renderSeq || 0) + 1;
+    clear(main); main.appendChild(skeleton(3));
     try {
       if (r.view === 'today') await viewToday(main);
       else if (r.view === 'inbox') await viewInbox(main);
@@ -741,6 +809,11 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       else { go('today'); return; }
     } catch (e) { clear(main); main.appendChild(el('div', { class: 'empty', text: (e.data && e.data.message) || t('error_network') })); }
     renderSidebar();
+    if (at >= 0 && seq === state.renderSeq && document.activeElement === document.body) {
+      const rows = Array.from(document.querySelectorAll('#main .task'));
+      const next = rows.find((n) => n.dataset.id === had.dataset.id) || rows[Math.min(at, rows.length - 1)];
+      if (next) next.focus();
+    }
   }
 
   async function viewToday(main) {
@@ -750,7 +823,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     main.appendChild(el('div', { id: 'composer-anchor' }));
     if (d.tasks.length > d.limit) main.appendChild(el('div', { class: 'badge alert', style: { marginBottom: '10px' }, text: t('today_over_limit', { limit: d.limit }) }));
     main.appendChild(sectionTitle(t('today_section_tasks')));
-    if (d.tasks.length) main.appendChild(listOf(d.tasks, { numbered: true, big: true, noToday: true }));
+    if (d.tasks.length) { const dl = listOf(d.tasks, { numbered: true, big: true, noToday: true }); main.appendChild(dl); makeSortable(dl); }
     const free = d.free_slots;
     if (free > 0) {
       const pick = el('div', { class: 'list' });
@@ -960,12 +1033,13 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
   document.addEventListener('keydown', (ev) => {
     const tag = ev.target && ev.target.tagName;
     if (ev.key === 'Escape') { if (state.composer) { closeComposer(); return; } if (state.detailId && !document.querySelector('.overlay')) { closeDetail(); return; } }
+    if (ev.altKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && ev.target._task) { ev.preventDefault(); shiftDay(ev.target._task, ev.key === 'ArrowUp' ? -1 : 1); return; }
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (document.querySelector('.overlay') || openMenuEl) return;
     if (ev.key === 'q' || ev.key === 'й') { ev.preventDefault(); openComposer(); return; }
     if (ev.key === '/') { ev.preventDefault(); go('search'); return; }
     const rows = Array.from(document.querySelectorAll('#main .task'));
-    const cur = ev.target && ev.target.classList && ev.target.classList.contains('task') ? ev.target : null;
+    const cur = ev.target && ev.target.closest ? ev.target.closest('#main .task') : null;
     if (ev.key === 'j' || ev.key === 'о' || ev.key === 'ArrowDown') {
       if (!rows.length) return; ev.preventDefault();
       const i = cur ? rows.indexOf(cur) : -1; (rows[i + 1] || rows[rows.length - 1]).focus(); return;
@@ -975,7 +1049,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       const i = cur ? rows.indexOf(cur) : rows.length; (rows[i - 1] || rows[0]).focus(); return;
     }
     if (!cur || !cur._task) return;
-    if (ev.key === 'Enter') { ev.preventDefault(); openDetail(cur._task.id); }
+    if (ev.key === 'Enter') { if (ev.target !== cur) return; ev.preventDefault(); openDetail(cur._task.id); }
     else if (ev.key === 'x' || ev.key === 'ч') { ev.preventDefault(); markDone(cur._task, cur.querySelector('.check')); }
     else if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); deleteTask(cur._task); }
     else if (ev.key === '.' || ev.key === 'ContextMenu') { ev.preventDefault(); const b = cur.querySelector('.more'); if (b) openMenu(cur._task, b); }

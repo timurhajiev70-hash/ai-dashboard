@@ -37,8 +37,8 @@ PROTOCOL_VERSIONS = ('2024-11-05', '2025-03-26', '2025-06-18')
 DEFAULT_PROTOCOL = '2025-06-18'
 
 GROUP_LABEL = {
-    'now': '🔴 Очень важно', 'priority': '🟠 Приоритет', 'queue': '🔵 Очередь',
-    'delegate': '⚪ Поручить', 'someday': '⚫ Отложено / может быть', 'waiting': '⏸ Ждёт',
+    'now': '🔴 Сейчас', 'priority': '🟠 Приоритет', 'queue': '🔵 Очередь',
+    'delegate': '⚪ Делегировать', 'someday': '⚫ Отложить', 'waiting': '⏸ Ждут',
     'inbox': '📥 Входящие (без мастера)',
 }
 HINT_LABEL = {

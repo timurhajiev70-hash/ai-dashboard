@@ -438,15 +438,25 @@ def backup(db_path: Any, backups_dir: Any, keep: int = 10) -> Optional[str]:
     else:
         dest = os.path.join(backups_dir, 'fokus-%s-%d.db' % (stamp, suffix))
 
-    src = sqlite3.connect(db_path)
+    # пишем во временный файл: оборванная или битая копия не должна попасть в число хранимых
+    part = dest + '.part'
     try:
-        dst = sqlite3.connect(dest)
+        src = sqlite3.connect(db_path)
         try:
-            src.backup(dst)
+            dst = sqlite3.connect(part)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
         finally:
-            dst.close()
-    finally:
-        src.close()
+            src.close()
+        os.replace(part, dest)
+    except Exception:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
 
     # удалить самые старые сверх keep
     found = []
@@ -1068,33 +1078,61 @@ def delete_task(conn: sqlite3.Connection, task_id: Any, now: Any) -> Dict[str, A
     ts = _ts(now)
     with conn:
         _update(conn, row['id'], {'status': 'deleted', 'is_today': 0, 'today_date': None}, ts)
-        _log(conn, row['id'], 'delete', row['status'], 'deleted', '', ts)
+        _log(conn, row['id'], 'delete', row['status'], 'deleted',
+             'today:%s' % row['today_date'] if row['is_today'] and row['today_date'] else '', ts)
     return get_task(conn, row['id'])
 
 
-def restore_task(conn: sqlite3.Connection, task_id: Any, now: Any) -> Dict[str, Any]:
-    """Вернуть мягко удалённую задачу: status deleted → open; journal 'restore'.
+def restore_task(conn: sqlite3.Connection, task_id: Any, now: Any, today: Any = None,
+                 limit: Optional[int] = None) -> Dict[str, Any]:
+    """Вернуть мягко удалённую задачу в прежний статус (open или done); journal 'restore'.
+    Если она была в «Сегодня» дня today и место ещё есть (limit) — возвращается и туда.
     Для неудалённой задачи ничего не меняет (идемпотентно, без журнала)."""
     row = _fetch_row(conn, task_id)
     if row['status'] != 'deleted':
         return get_task(conn, row['id'])
     ts = _ts(now)
+    last = conn.execute("SELECT old_value, note FROM journal WHERE task_id = ? AND event = 'delete' "
+                        'ORDER BY id DESC LIMIT 1', (row['id'],)).fetchone()
+    status = 'done' if last is not None and last['old_value'] == 'done' else 'open'
+    fields = {'status': status}  # type: Dict[str, Any]
+    day = _dstr(today)
+    if (day and last is not None and last['note'] == 'today:' + day and row['grp'] == 'now'
+            and (limit is None or len(today_tasks(conn, day)) < limit)):
+        fields.update({'is_today': 1, 'today_date': day})
     with conn:
-        _update(conn, row['id'], {'status': 'open', 'done_at': None}, ts)
-        _log(conn, row['id'], 'restore', 'deleted', 'open', '', ts)
+        _update(conn, row['id'], fields, ts)
+        _log(conn, row['id'], 'restore', 'deleted', status, '', ts)
     return get_task(conn, row['id'])
 
 
 # --------------------------------------------------------------------------- «Сегодня»
 
 def today_tasks(conn: sqlite3.Connection, today: Any) -> List[Dict[str, Any]]:
-    """Задачи дня: is_today=1, today_date == today, status in (open, done); open раньше done, затем score ↓."""
+    """Задачи дня: is_today=1, today_date == today, status in (open, done); open раньше done,
+    затем ручной порядок (set_today_order), затем score ↓."""
     rows = conn.execute(
         _TASK_SELECT + " WHERE t.is_today = 1 AND t.today_date = ? AND t.status IN ('open', 'done') "
         "ORDER BY CASE t.status WHEN 'open' THEN 0 ELSE 1 END, t.score DESC, t.id ASC",
         (_dstr(today),),
     ).fetchall()
-    return [_row_to_task(r) for r in rows]
+    tasks = [_row_to_task(r) for r in rows]
+    saved = _get_setting_raw(conn, 'today_order')
+    if isinstance(saved, dict) and saved.get('date') == _dstr(today) and isinstance(saved.get('ids'), list):
+        pos = {tid: i for i, tid in enumerate(saved['ids']) if isinstance(tid, int)}
+        tasks.sort(key=lambda t: (t['status'] != 'open', pos.get(t['id'], len(pos))))  # sort устойчив: без позиции — по баллу
+    return tasks
+
+
+def set_today_order(conn: sqlite3.Connection, today: Any, ids: List[int]) -> None:
+    """Ручной порядок задач дня. ids — ровно все задачи этого дня, без повторов; иначе ValueError('ids').
+    Хранится в служебном ключе settings 'today_order' (в get_settings не попадает); на другой день не действует."""
+    if not isinstance(ids, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+        raise ValueError('ids')
+    if sorted(ids) != sorted(t['id'] for t in today_tasks(conn, today)):
+        raise ValueError('ids')
+    with conn:
+        _set_setting(conn, 'today_order', {'date': _dstr(today), 'ids': ids})
 
 
 def _remove_today_tx(conn: sqlite3.Connection, row: sqlite3.Row, now: Any, note: Any) -> bool:
