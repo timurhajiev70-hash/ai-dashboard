@@ -107,6 +107,24 @@ aside.detail { background: var(--side); border-left: 1px solid var(--border-soft
 .ib { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); font-size: 15px; } .ib:hover { background: var(--card); color: var(--text); }
 .ib.primary { color: var(--link); } .ib.danger:hover { color: #ff8a8e; }
 .task .quick { align-self: center; }
+.task:focus { outline: 2px solid var(--link); outline-offset: -2px; }
+.task:focus-within .actions { opacity: 1; }
+.menu { position: fixed; z-index: 55; min-width: 230px; background: var(--side); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 6px; }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 10px; border-radius: 7px; font-size: 14px; }
+.menu button:hover, .menu button:focus { background: var(--hover); outline: none; }
+.menu button .mi { width: 20px; text-align: center; color: var(--muted); }
+.menu button.danger { color: #ff8a8e; }
+.menu hr { border: 0; border-top: 1px solid var(--border-soft); margin: 4px 0; }
+.search-box { width: 100%; font-size: 17px; padding: 10px 12px; margin-bottom: 14px; }
+html.large { --fs: 17px; }
+html.large .task .title { font-size: 17px; }
+html.large .task.big .title { font-size: 19px; }
+html.large .task .meta { font-size: 14px; }
+html.large .badge { font-size: 13px; line-height: 21px; }
+html.large .task .check { width: 28px; height: 28px; }
+html.large .task { grid-template-columns: 36px 1fr auto; padding: 11px 8px 11px 4px; }
+html.large .ib { width: 38px; height: 38px; font-size: 17px; }
+html.large .nav-item { padding: 9px 10px; }
 .list.numbered { padding-left: 26px; }
 
 /* --- события календаря ----------------------------------------- */
@@ -289,13 +307,14 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       buttons.forEach((b) => bar.appendChild(el('button', { class: 'btn ' + (b.cls || ''), text: b.label, onclick: () => { if (b.onclick) b.onclick(); if (!b.keep) close(); } })));
       box.appendChild(bar);
     }
+    const returnFocus = document.activeElement;
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();  // клавиши сразу идут в модалку
     document.body.appendChild(overlay);
     const onKey = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); close(); } else if (opts.onkey) opts.onkey(ev); };
     document.addEventListener('keydown', onKey);
     const focusFirst = () => { const f = box.querySelector('input, textarea, button'); if (f && !box.contains(document.activeElement)) f.focus(); };
     focusFirst(); setTimeout(focusFirst, 0);
-    function close() { overlay.remove(); document.removeEventListener('keydown', onKey); if (opts.onclose) opts.onclose(); }
+    function close() { overlay.remove(); document.removeEventListener('keydown', onKey); if (opts.onclose) opts.onclose(); if (returnFocus && document.body.contains(returnFocus) && returnFocus.focus) returnFocus.focus(); }
     return { close: close, box: box };
   }
 
@@ -334,6 +353,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     side.appendChild(nav('today', null, '☀', t('nav_today'), state.today.n + '/' + state.today.limit));
     side.appendChild(nav('inbox', null, '📥', t('nav_inbox'), state.counts.inbox || ''));
     side.appendChild(nav('upcoming', null, '📅', t('nav_upcoming'), ''));
+    side.appendChild(nav('search', null, '🔍', t('nav_search'), ''));
     if (state.review > 0) side.appendChild(nav('review', null, '↻', t('nav_review'), state.review, 'alert'));
     side.appendChild(el('div', { class: 'nav-sec', text: t('sidebar_groups') }));
     GROUPS.forEach((g) => side.appendChild(el('button', { class: 'nav-item' + (r.view === 'group' && r.arg === g ? ' active' : ''), onclick: () => { go('group', g); closeNav(); } },
@@ -359,6 +379,10 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     state.L = d.strings || d; state.lang = d.lang || lang; document.documentElement.lang = state.lang; document.title = t('app_title');
   }
   function applyTheme() { document.documentElement.dataset.theme = (state.settings && state.settings.theme) === 'light' ? 'light' : 'dark'; }
+  function getFont() { try { return localStorage.getItem('fokus_font') === 'large' ? 'large' : 'normal'; } catch (e) { return 'normal'; } }
+  function setFont(v) { try { localStorage.setItem('fokus_font', v); } catch (e) {} applyFont(); }
+  function applyFont() { document.documentElement.classList.toggle('large', getFont() === 'large'); }
+  applyFont();
 
   // ------------------------------------------------------------ действия над задачами
   async function afterChange() { await refreshSidebar(); await render(); if (state.detailId) openDetail(state.detailId, true); }
@@ -374,8 +398,16 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     }, 'done:' + task.id);
   }
   function deleteTask(task) {
-    if (!window.confirm(t('confirm_delete', { title: task.title }))) return;
-    return guarded(async () => { try { await api('DELETE', '/api/tasks/' + task.id); if (state.detailId === task.id) closeDetail(); await afterChange(); } catch (e) { showError(e); } });
+    return guarded(async () => {
+      try {
+        await api('DELETE', '/api/tasks/' + task.id);
+        if (state.detailId === task.id) closeDetail();
+        toast(t('deleted_toast', { title: task.title }), 'ok', { label: t('undo'), fn: () => guarded(async () => {
+          try { await api('POST', '/api/tasks/' + task.id + '/restore'); await afterChange(); } catch (e) { showError(e); }
+        }, 'restore:' + task.id) });
+        await afterChange();
+      } catch (e) { showError(e); }
+    }, 'delete:' + task.id);
   }
   function moveTask(task) {
     const body = el('div', { class: 'opts' }); let m;
@@ -407,6 +439,51 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
   }
   function removeFromToday(task) { return guarded(async () => { try { await api('DELETE', '/api/today/' + task.id); await afterChange(); } catch (e) { showError(e); } }); }
 
+  // ------------------------------------------------------------ меню «⋯»
+  let openMenuEl = null;
+  function closeMenu() { if (openMenuEl) { openMenuEl.remove(); openMenuEl = null; document.removeEventListener('mousedown', menuOutside, true); document.removeEventListener('keydown', menuKey, true); } }
+  function menuOutside(ev) { if (openMenuEl && !openMenuEl.contains(ev.target)) closeMenu(); }
+  function menuKey(ev) {
+    if (!openMenuEl) return;
+    const items = Array.from(openMenuEl.querySelectorAll('button'));
+    const i = items.indexOf(document.activeElement);
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); const back = openMenuEl._back; closeMenu(); if (back) back.focus(); }
+    else if (ev.key === 'ArrowDown' || ev.key === 'j') { ev.preventDefault(); ev.stopPropagation(); (items[i + 1] || items[0]).focus(); }
+    else if (ev.key === 'ArrowUp' || ev.key === 'k') { ev.preventDefault(); ev.stopPropagation(); (items[i - 1] || items[items.length - 1]).focus(); }
+  }
+  function taskActions(task) {
+    const inbox = task.group === 'inbox'; const a = [];
+    if (task.status === 'open') {
+      if (inbox) a.push({ i: '✓', l: t('inbox_evaluate'), fn: () => startWizard({ mode: 'reeval', task: task }) });
+      if (task.group === 'now' && !isTodayNow(task)) a.push({ i: '☆', l: t('btn_to_today'), fn: () => addToToday(task) });
+      if (isTodayNow(task)) a.push({ i: '★', l: t('btn_remove_today'), fn: () => removeFromToday(task) });
+      a.push({ i: '✎', l: t('btn_edit'), fn: () => openDetail(task.id) });
+      if (!inbox) a.push({ i: '⇄', l: t('btn_move'), fn: () => moveTask(task) });
+      a.push({ i: '📁', l: t('btn_project'), fn: () => moveProject(task) });
+      if (!inbox) a.push({ i: '↻', l: t('btn_reeval'), fn: () => startWizard({ mode: 'reeval', task: task }) });
+    } else a.push({ i: '↺', l: t('btn_undo'), fn: () => markDone(task) });
+    a.push(null);
+    a.push({ i: '🗑', l: t('btn_delete'), fn: () => deleteTask(task), danger: true });
+    return a;
+  }
+  function openMenu(task, anchor) {
+    closeMenu();
+    const m = el('div', { class: 'menu', role: 'menu' });
+    taskActions(task).forEach((it) => {
+      if (!it) { m.appendChild(el('hr')); return; }
+      m.appendChild(el('button', { role: 'menuitem', class: it.danger ? 'danger' : '', onclick: (ev) => { ev.stopPropagation(); closeMenu(); it.fn(); } }, el('span', { class: 'mi', text: it.i }), it.l));
+    });
+    document.body.appendChild(m);
+    const r = anchor.getBoundingClientRect();
+    const top = Math.min(r.bottom + 4, window.innerHeight - m.offsetHeight - 8);
+    const left = Math.max(8, Math.min(r.right - m.offsetWidth, window.innerWidth - m.offsetWidth - 8));
+    m.style.top = Math.max(8, top) + 'px'; m.style.left = left + 'px';
+    m._back = anchor; openMenuEl = m;
+    document.addEventListener('mousedown', menuOutside, true);
+    document.addEventListener('keydown', menuKey, true);
+    const first = m.querySelector('button'); if (first) first.focus();
+  }
+
   // ------------------------------------------------------------ строка задачи
   function badges(task, opts) {
     const out = [];
@@ -426,7 +503,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     if (!inbox) {
       meta.appendChild(el('span', { class: 'due ' + dueClass(task), text: dueLabel(task) }));
       meta.appendChild(el('span', { text: t('dur_' + task.duration) }));
-      meta.appendChild(el('span', { text: fmtScore(task.score) }));
+      meta.appendChild(el('span', { title: groupName(task.group), text: t('score_label', { n: Math.round(task.score || 0) }) }));
       if (task.who === 'delegate') meta.appendChild(el('span', { text: whoLabel(task) }));
     }
     if (opts.showProject !== false) meta.appendChild(el('span', { class: 'proj' }, dot(p.color), p.name));
@@ -436,15 +513,12 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     if (task.status === 'open') {
       if (inbox) actions.appendChild(el('button', { class: 'btn small primary quick', text: t('inbox_evaluate'), onclick: (ev) => { ev.stopPropagation(); startWizard({ mode: 'reeval', task: task }); } }));
       if (task.group === 'now' && !isTodayNow(task) && opts.allowToday !== false) actions.appendChild(el('button', { class: 'ib primary', title: t('btn_to_today'), text: '☆', onclick: (ev) => { ev.stopPropagation(); addToToday(task); } }));
-      if (isTodayNow(task)) actions.appendChild(el('button', { class: 'ib', title: t('btn_remove_today'), text: '★', onclick: (ev) => { ev.stopPropagation(); removeFromToday(task); } }));
-      if (!inbox) actions.appendChild(el('button', { class: 'ib', title: t('btn_move'), text: '⇄', onclick: (ev) => { ev.stopPropagation(); moveTask(task); } }));
-      actions.appendChild(el('button', { class: 'ib', title: t('btn_project'), text: '📁', onclick: (ev) => { ev.stopPropagation(); moveProject(task); } }));
-      actions.appendChild(el('button', { class: 'ib', title: t('btn_reeval'), text: '↻', onclick: (ev) => { ev.stopPropagation(); startWizard({ mode: 'reeval', task: task }); } }));
     }
-    actions.appendChild(el('button', { class: 'ib danger', title: t('btn_delete'), text: '🗑', onclick: (ev) => { ev.stopPropagation(); deleteTask(task); } }));
-    const row = el('div', { class: 'task' + (task.status === 'done' ? ' done' : '') + (opts.big ? ' big' : '') + (state.detailId === task.id ? ' selected' : ''), 'data-id': task.id },
+    actions.appendChild(el('button', { class: 'ib more', title: t('menu_more'), 'aria-haspopup': 'menu', text: '⋯', onclick: (ev) => { ev.stopPropagation(); openMenu(task, ev.currentTarget); } }));
+    const row = el('div', { class: 'task' + (task.status === 'done' ? ' done' : '') + (opts.big ? ' big' : '') + (state.detailId === task.id ? ' selected' : ''), 'data-id': task.id, tabindex: '0', role: 'button', 'aria-label': task.title },
       opts.number ? el('span', { class: 'num', text: String(opts.number) }) : null, check,
       el('div', { class: 'body', onclick: () => openDetail(task.id) }, el('div', { class: 'title', text: task.title }), task.note ? el('div', { class: 'note', text: task.note }) : null, meta), actions);
+    row._task = task;
     return row;
   }
   function eventRow(ev) {
@@ -512,6 +586,9 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
     const step = STEPS[w.step - 1]; const n = parseInt(ev.key, 10);
     if (n >= 1 && n <= step.opts.length) { ev.preventDefault(); pickOption(step, step.opts[n - 1]); }
+    else if (ev.key === 'Enter' && w.answers[step.key] !== undefined && !(ev.target && ev.target.tagName === 'BUTTON')) {
+      ev.preventDefault(); const o = step.opts.find((x) => String(x.v) === String(w.answers[step.key])); if (o) { if (o.input) { w.step++; renderWizard(); } else pickOption(step, o); }
+    }
     else if (ev.key === 'Backspace' && w.step > 1) { ev.preventDefault(); w.step--; renderWizard(); }
   }
   function pickOption(step, o) {
@@ -660,6 +737,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       else if (r.view === 'group') await viewGroup(main, r.arg);
       else if (r.view === 'project') await viewProject(main, r.arg);
       else if (r.view === 'settings') await viewSettings(main);
+      else if (r.view === 'search') await viewSearch(main);
       else { go('today'); return; }
     } catch (e) { clear(main); main.appendChild(el('div', { class: 'empty', text: (e.data && e.data.message) || t('error_network') })); }
     renderSidebar();
@@ -719,6 +797,25 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
       if ((day.tasks || []).length) main.appendChild(listOf(day.tasks, { showGroup: true }));
       if (!(day.events || []).length && !(day.tasks || []).length) main.appendChild(el('div', { class: 'faint small', style: { padding: '4px 8px' }, text: t('upcoming_free') }));
     });
+  }
+
+  async function viewSearch(main) {
+    const d = await api('GET', '/api/tasks?status=all&sort=score'); clear(main);
+    main.appendChild(head(t('nav_search'), t('search_hint')));
+    const box = el('input', { class: 'search-box', type: 'search', placeholder: t('search_placeholder'), value: state.searchQ || '' });
+    const out = el('div');
+    const run = () => {
+      state.searchQ = box.value; clear(out);
+      const q = box.value.trim().toLowerCase(); if (!q) return;
+      const hits = d.tasks.filter((x) => (x.title || '').toLowerCase().includes(q) || (x.note || '').toLowerCase().includes(q));
+      if (!hits.length) { out.appendChild(el('div', { class: 'empty', text: t('search_empty') })); return; }
+      out.appendChild(el('div', { class: 'section' }, el('span', { class: 'cnt', text: String(hits.length) })));
+      out.appendChild(listOf(hits, { showGroup: true }));
+    };
+    box.addEventListener('input', run);
+    box.addEventListener('keydown', (ev) => { if (ev.key === 'ArrowDown') { const f = out.querySelector('.task'); if (f) { ev.preventDefault(); f.focus(); } } });
+    main.appendChild(box); main.appendChild(out); run();
+    setTimeout(() => box.focus(), 0);
   }
 
   async function viewReview(main) {
@@ -794,6 +891,8 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     main.appendChild(el('div', { class: 'card' }, el('h3', { text: t('settings_appearance') }), el('div', { class: 'grid2' },
       selField('theme', 'settings_theme', [{ v: 'dark', l: t('theme_dark') }, { v: 'light', l: t('theme_light') }]),
       selField('language', 'settings_language', [{ v: 'ru', l: 'Русский' }, { v: 'de', l: 'Deutsch' }]),
+      el('div', { class: 'field' }, el('label', { text: t('settings_font') }), el('select', { onchange: (ev) => setFont(ev.target.value) },
+        [{ v: 'normal', l: t('font_normal') }, { v: 'large', l: t('font_large') }].map((o) => el('option', { value: o.v, selected: o.v === getFont() }, o.l)))),
       selField('default_project', 'settings_default_project', pr.projects.filter((p) => !p.archived).map((p) => ({ v: p.id, l: p.name }))))));
     main.appendChild(el('div', { class: 'card' }, el('h3', { text: t('settings_day') }), el('div', { class: 'grid2' },
       num('day_limit', 'settings_day_limit', '1', '1', '10'), num('stale_days', 'settings_stale_days', '1', '1', '90'), num('carry_limit', 'settings_carry_limit', '1', '1', '10'))));
@@ -862,7 +961,24 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     const tag = ev.target && ev.target.tagName;
     if (ev.key === 'Escape') { if (state.composer) { closeComposer(); return; } if (state.detailId && !document.querySelector('.overlay')) { closeDetail(); return; } }
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-    if (ev.key === 'q' || ev.key === 'й') { ev.preventDefault(); if (!document.querySelector('.overlay')) openComposer(); }
+    if (document.querySelector('.overlay') || openMenuEl) return;
+    if (ev.key === 'q' || ev.key === 'й') { ev.preventDefault(); openComposer(); return; }
+    if (ev.key === '/') { ev.preventDefault(); go('search'); return; }
+    const rows = Array.from(document.querySelectorAll('#main .task'));
+    const cur = ev.target && ev.target.classList && ev.target.classList.contains('task') ? ev.target : null;
+    if (ev.key === 'j' || ev.key === 'о' || ev.key === 'ArrowDown') {
+      if (!rows.length) return; ev.preventDefault();
+      const i = cur ? rows.indexOf(cur) : -1; (rows[i + 1] || rows[rows.length - 1]).focus(); return;
+    }
+    if (ev.key === 'k' || ev.key === 'л' || ev.key === 'ArrowUp') {
+      if (!rows.length) return; ev.preventDefault();
+      const i = cur ? rows.indexOf(cur) : rows.length; (rows[i - 1] || rows[0]).focus(); return;
+    }
+    if (!cur || !cur._task) return;
+    if (ev.key === 'Enter') { ev.preventDefault(); openDetail(cur._task.id); }
+    else if (ev.key === 'x' || ev.key === 'ч') { ev.preventDefault(); markDone(cur._task, cur.querySelector('.check')); }
+    else if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); deleteTask(cur._task); }
+    else if (ev.key === '.' || ev.key === 'ContextMenu') { ev.preventDefault(); const b = cur.querySelector('.more'); if (b) openMenu(cur._task, b); }
   });
   async function checkNewDay() {
     let h; try { h = await api('GET', '/api/health'); } catch (e) { return; }

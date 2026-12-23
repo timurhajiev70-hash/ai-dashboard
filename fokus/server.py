@@ -99,6 +99,7 @@ ROUTES = [
     ('POST', r'^/api/tasks/(?P<id>\d+)/move$', 'task_move'),
     ('POST', r'^/api/tasks/(?P<id>\d+)/done$', 'task_done'),
     ('POST', r'^/api/tasks/(?P<id>\d+)/reopen$', 'task_reopen'),
+    ('POST', r'^/api/tasks/(?P<id>\d+)/restore$', 'task_restore'),
     ('GET', r'^/api/today$', 'today_get'),
     ('POST', r'^/api/today$', 'today_add'),
     ('DELETE', r'^/api/today/(?P<id>\d+)$', 'today_remove'),
@@ -749,6 +750,13 @@ class App(object):
         task = self._live_task_or_404(task_id)
         if task.get('status') != 'open':
             task = db.reopen_task(self.conn, task_id, _now_for(req.day))
+        return {'task': self._task(task, req.day)}
+
+    def h_task_restore(self, req: Request, m: Any) -> Dict[str, Any]:
+        """«Отменить» удаление: удалённая задача снова открыта (единственная операция над удалённой)."""
+        task_id = int(m.group('id'))
+        self._task_or_404(task_id)
+        task = db.restore_task(self.conn, task_id, _now_for(req.day))
         return {'task': self._task(task, req.day)}
 
     def h_today_get(self, req: Request, m: Any) -> Dict[str, Any]:

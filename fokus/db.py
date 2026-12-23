@@ -1072,6 +1072,19 @@ def delete_task(conn: sqlite3.Connection, task_id: Any, now: Any) -> Dict[str, A
     return get_task(conn, row['id'])
 
 
+def restore_task(conn: sqlite3.Connection, task_id: Any, now: Any) -> Dict[str, Any]:
+    """Вернуть мягко удалённую задачу: status deleted → open; journal 'restore'.
+    Для неудалённой задачи ничего не меняет (идемпотентно, без журнала)."""
+    row = _fetch_row(conn, task_id)
+    if row['status'] != 'deleted':
+        return get_task(conn, row['id'])
+    ts = _ts(now)
+    with conn:
+        _update(conn, row['id'], {'status': 'open', 'done_at': None}, ts)
+        _log(conn, row['id'], 'restore', 'deleted', 'open', '', ts)
+    return get_task(conn, row['id'])
+
+
 # --------------------------------------------------------------------------- «Сегодня»
 
 def today_tasks(conn: sqlite3.Connection, today: Any) -> List[Dict[str, Any]]:
