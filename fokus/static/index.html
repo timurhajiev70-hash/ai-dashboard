@@ -201,7 +201,21 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
 /* --- узкие экраны --------------------------------------------------- */
 .menu-btn { display: none; position: fixed; top: 10px; left: 10px; z-index: 40; width: 38px; height: 38px; border-radius: 9px; background: var(--side); border: 1px solid var(--border); font-size: 18px; }
 .nav-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 44; }  /* вне сетки: иначе занимает ячейку grid */
+/* палец вместо мыши: наведения нет, мишени крупнее */
+.fab { display: none; position: fixed; right: 20px; bottom: 24px; z-index: 40; width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 32px; line-height: 1; box-shadow: var(--shadow); }
+@media (pointer: coarse) {
+  .task .actions { opacity: 1; }
+  .ib { width: 44px; height: 44px; font-size: 20px; }
+  .task .check { position: relative; width: 26px; height: 26px; }
+  .task .check::after { content: ''; position: absolute; inset: -10px; }
+  .task { grid-template-columns: 34px 1fr auto; }
+  .task .meta { font-size: 13px; }
+  .nav-item { padding: 10px; }
+  .menu button { padding: 13px 12px; font-size: 16px; }
+  .side-foot .kbd { display: none; }
+}
 @media (max-width: 960px) {
+  .fab { display: grid; place-items: center; }
   .app, .app.detail-open { grid-template-columns: 1fr; }
   aside.sidebar { position: fixed; inset: 0 auto 0 0; width: var(--side-w); z-index: 45; transform: translateX(-100%); transition: transform .18s; box-shadow: var(--shadow); }
   .app.nav-open aside.sidebar { transform: none; }
@@ -217,6 +231,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
 <div class="app" id="app">
   <button class="menu-btn" id="menu-btn" title="Меню">☰</button>
   <div class="nav-overlay" id="nav-overlay"></div>
+  <button class="fab" id="fab" aria-label="+">+</button>
   <aside class="sidebar" id="sidebar"></aside>
   <main><div class="main-inner"><div id="composer-slot"></div><div id="main"></div></div></main>
   <aside class="detail" id="detail"></aside>
@@ -375,6 +390,7 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
   function closeNav() { $('#app').classList.remove('nav-open'); }
   $('#menu-btn').addEventListener('click', () => $('#app').classList.toggle('nav-open'));
   $('#nav-overlay').addEventListener('click', closeNav);
+  $('#fab').addEventListener('click', () => { openComposer(); const m = document.querySelector('main'); m.scrollTop = 0; });
 
   async function setLang(l) {
     try { const saved = await api('PUT', '/api/settings', { language: l }); await loadLang(saved.language); renderSidebar(); render(); } catch (e) { showError(e); }
@@ -1054,6 +1070,13 @@ table.journal th { color: var(--muted); font-weight: 600; } table.journal th:fir
     else if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); deleteTask(cur._task); }
     else if (ev.key === '.' || ev.key === 'ContextMenu') { ev.preventDefault(); const b = cur.querySelector('.more'); if (b) openMenu(cur._task, b); }
   });
+  // кнопка «Назад» Android: true — что-то закрыли
+  window.fokusBack = () => {
+    if (openMenuEl) { closeMenu(); return true; }
+    if ($('#app').classList.contains('nav-open')) { closeNav(); return true; }
+    if (document.querySelector('.overlay') || state.composer || state.detailId) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true; }
+    return false;
+  };
   async function checkNewDay() {
     let h; try { h = await api('GET', '/api/health'); } catch (e) { return; }
     if (!h || !h.today) return;

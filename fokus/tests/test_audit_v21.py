@@ -143,6 +143,18 @@ class TestCalendar(Base):
                 calendar_ics._check_public_host('https://calendar.google.com/a.ics')
 
 
+class TestToken(Base):
+    def test_only_own_window_gets_in(self):
+        self.app.token = 'geheim'
+        def get(cookie):
+            headers = {'Host': '127.0.0.1:4321'}
+            if cookie is not None:
+                headers['Cookie'] = cookie
+            return self.app.handle('GET', '/api/settings', headers, b'')[0]
+        self.assertEqual([get(None), get(''), get('fokus_token=x'), get('fokus_token=')], [403] * 4)
+        self.assertEqual([get('fokus_token=geheim'), get('a=b; fokus_token=geheim')], [200] * 2)
+
+
 class TestPage(Base):
     def test_page_cannot_be_framed(self):
         _, headers, _ = self.app.handle('GET', '/', {}, b'')

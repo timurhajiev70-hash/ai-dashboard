@@ -20,6 +20,7 @@ v2 (§7, §12): проекты (``/api/projects``), «Входящие» (``POST
 
 Переменные окружения: ``FOKUS_PORT`` (4321), ``FOKUS_DB`` (``<папка server.py>/data/fokus.db``), ``FOKUS_TODAY``.
 """
+import hmac
 import json
 import sqlite3
 import math
@@ -374,6 +375,7 @@ class App(object):
         self.static_dir = static_dir or os.path.join(HERE, 'static')
         self.log_stream = log_stream  # None → sys.stderr на момент записи
         self.lock = threading.Lock()
+        self.token = None              # type: Optional[str]  # Android: чужие приложения видят 127.0.0.1, пускаем только своё окно
         self.routes = [(m, re.compile(rx), name) for m, rx, name in ROUTES]
         # ---- v2
         self.server = None             # type: Optional[ThreadingHTTPServer]  # ставит make_server; нужен для /api/shutdown
@@ -473,6 +475,11 @@ class App(object):
         host = (headers.get('Host') or '') if headers is not None else ''
         if host.strip().lower() not in self.allowed_hosts():
             raise ApiError(403, 'forbidden_host', 'запрос с чужим именем хоста отклонён')
+        if self.token is not None:
+            cookies = [c.strip() for c in str(headers.get('Cookie') or '').split(';')]
+            want = ('fokus_token=' + self.token).encode('utf-8')
+            if not any(hmac.compare_digest(c.encode('utf-8', 'replace'), want) for c in cookies):
+                raise ApiError(403, 'forbidden_token', 'доступ только из окна Fokus')
 
         body = self.parse_body(body_bytes)
         day = self.today_fn()

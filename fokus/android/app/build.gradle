@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+// Код Fokus общий с Mac: копируется из папки fokus/ при каждой сборке, второго экземпляра в git нет.
+def fokus = rootProject.projectDir.parentFile
+def pyDir = layout.buildDirectory.dir('fokus-python')
+def assetDir = layout.buildDirectory.dir('fokus-assets')
+def copyPython = tasks.register('copyFokusPython', Sync) {
+    from(fokus) { include 'engine.py', 'db.py', 'server.py', 'calendar_ics.py', 'i18n.py' }
+    into pyDir
+}
+def copyPage = tasks.register('copyFokusPage', Sync) {
+    from(new File(fokus, 'static')) { include 'index.html' }
+    into assetDir
+}
+tasks.configureEach { t ->
+    if (t.name ==~ /merge.*PythonSources/) t.dependsOn copyPython
+    if (t.name ==~ /merge.*Assets|lint.*|generate.*Lint.*/) t.dependsOn copyPage
+}
+
+android {
+    namespace 'de.fokus.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'de.fokus.app'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '2.2'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.test'; versionNameSuffix '-test' }   // проба отдельно от настоящих данных
+        release { signingConfig signingConfigs.debug }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    sourceSets.main.assets.srcDir assetDir
+}
+
+chaquopy {
+    defaultConfig {
+        version '3.9'                       // как системный Python на Mac: нужен для сборки
+        pip { install 'tzdata' }            // у Android нет базы часовых поясов для zoneinfo
+    }
+    sourceSets { main { srcDir pyDir } }
+}
