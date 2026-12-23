@@ -234,6 +234,7 @@ RU = {
     'composer_evaluate': 'Оценить',
     'composer_inbox': 'Во Входящие',
     'composer_hint': 'Enter — оценить · Shift+Enter — во Входящие · пациенты только по номеру tomedo',
+    'composer_hint_touch': 'Пациенты только по номеру tomedo · # — проект',
     'added_inbox': 'Записано во Входящие: {title}',
     'wizard_title': 'Оценка: {title}',
     # ---- v2: Сегодня
@@ -527,6 +528,7 @@ DE = {
     'composer_evaluate': 'Bewerten',
     'composer_inbox': 'In den Eingang',
     'composer_hint': 'Enter — bewerten · Shift+Enter — in den Eingang · Patienten nur mit tomedo-Nummer',
+    'composer_hint_touch': 'Patienten nur mit tomedo-Nummer · # — Projekt',
     'added_inbox': 'Im Eingang notiert: {title}',
     'wizard_title': 'Bewertung: {title}',
     'today_section_tasks': 'Tagesaufgaben',
